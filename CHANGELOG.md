@@ -1,6 +1,7 @@
 # Foreman Changelog
 
 ## Unreleased
+- Retry tool downloads and release-list requests up to 3 times, with exponential backoff, on connect errors, timeouts, interrupted responses, 5xx and 429 (`Retry-After` is honored). Other 4xx responses are not retried.
 
 ## 1.4.0 (2023-10-24)
 - Added generate-artifactory-path command to foreman ([#84](https://github.com/Roblox/foreman/pull/84))

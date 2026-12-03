@@ -1,6 +1,6 @@
 //! Slice of Artifactory's API that Foreman consumes.
 
-use super::{Release, ReleaseAsset, ToolProviderImpl};
+use super::{retry::send_with_retry, Release, ReleaseAsset, ToolProviderImpl};
 use crate::{
     error::{ForemanError, ForemanResult},
     paths::ForemanPaths,
@@ -55,22 +55,22 @@ impl ToolProviderImpl for ArtifactoryProvider {
             list_exact_release_files(&get, &url, &version)?
         } else {
             log::debug!("Downloading artifactory releases for {}", repo);
-            let response = get(&url)
-                .query(&[("list", ""), ("deep", "1")])
-                .send()
-                .map_err(ForemanError::request_failed)?;
+            let (status, response_body) = send_with_retry(
+                &url,
+                || get(&url).query(&[("list", ""), ("deep", "1")]),
+                |response| {
+                    let status = response.status();
+                    response.text().map(|body| (status, body))
+                },
+            )?;
 
-            if response.status() == StatusCode::UNAUTHORIZED
-                || response.status() == StatusCode::FORBIDDEN
-            {
+            if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
                 log::warn!(
                     "Listing releases of {} requires Artifactory authentication. Pin an exact version (e.g. \"=1.2.3\") or run `foreman artifactory-auth {} <token>`",
                     repo,
                     host.domain().unwrap_or_else(|| host.as_str())
                 );
             }
-
-            let response_body = response.text().map_err(ForemanError::request_failed)?;
 
             let response: ArtifactoryResponse =
                 serde_json::from_str(&response_body).map_err(|err| {
@@ -118,21 +118,21 @@ impl ToolProviderImpl for ArtifactoryProvider {
         let client = Client::new();
         let artifactory_url = Url::parse(url).unwrap();
 
-        let mut builder = client.get(url).header(USER_AGENT, "Roblox/foreman");
-
         let tokens = artiaa_auth::Tokens::load(&self.paths.artiaa_path()?).unwrap();
-        if let Some(credentials) = tokens.get_credentials(&artifactory_url) {
-            builder = builder.header(AUTHORIZATION, format!("Bearer {}", credentials.token));
-        }
+        let credentials = tokens.get_credentials(&artifactory_url);
+        let build = || {
+            let mut builder = client.get(url).header(USER_AGENT, "Roblox/foreman");
+            if let Some(credentials) = credentials {
+                builder = builder.header(AUTHORIZATION, format!("Bearer {}", credentials.token));
+            }
+            builder
+        };
 
         log::debug!("Downloading release asset {}", url);
-        let mut response = builder.send().map_err(ForemanError::request_failed)?;
-
-        let mut output = Vec::new();
-        response
-            .copy_to(&mut output)
-            .map_err(ForemanError::request_failed)?;
-        Ok(output)
+        send_with_retry(url, build, |mut response| {
+            let mut output = Vec::new();
+            response.copy_to(&mut output).map(|_| output)
+        })
     }
 }
 
@@ -163,16 +163,20 @@ where
 {
     for tag_name in [format!("v{}", version), version.to_string()] {
         let folder_url = format!("{}/{}", url, tag_name);
-        let response = get(&folder_url)
-            .send()
-            .map_err(ForemanError::request_failed)?;
+        let (status, response_body) = send_with_retry(
+            &folder_url,
+            || get(&folder_url),
+            |response| {
+                let status = response.status();
+                response.text().map(|body| (status, body))
+            },
+        )?;
 
-        if response.status() == StatusCode::NOT_FOUND {
+        if status == StatusCode::NOT_FOUND {
             log::debug!("No artifactory release folder at {}", folder_url);
             continue;
         }
 
-        let response_body = response.text().map_err(ForemanError::request_failed)?;
         let folder: ArtifactoryFolderInfo =
             serde_json::from_str(&response_body).map_err(|err| {
                 ForemanError::unexpected_response_body(err.to_string(), response_body, folder_url)
