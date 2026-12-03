@@ -6,7 +6,7 @@ use reqwest::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Release, ReleaseAsset, ToolProviderImpl};
+use super::{retry::send_with_retry, Release, ReleaseAsset, ToolProviderImpl};
 use crate::{
     auth_store::AuthStore,
     error::{ForemanError, ForemanResult},
@@ -39,19 +39,17 @@ impl ToolProviderImpl for GitlabProvider {
             "https://gitlab.com/api/v4/projects/{}/releases",
             urlencoding::encode(repo)
         );
-        let mut builder = client.get(&url).header(USER_AGENT, "Roblox/foreman");
-
         let auth_store = AuthStore::load(&self.paths.auth_store())?;
-        if let Some(token) = &auth_store.gitlab() {
-            builder = builder.header("PRIVATE-TOKEN", token);
-        }
+        let build = || {
+            let mut builder = client.get(&url).header(USER_AGENT, "Roblox/foreman");
+            if let Some(token) = &auth_store.gitlab() {
+                builder = builder.header("PRIVATE-TOKEN", token);
+            }
+            builder
+        };
 
         log::debug!("Downloading gitlab releases for {}", repo);
-        let response_body = builder
-            .send()
-            .map_err(ForemanError::request_failed)?
-            .text()
-            .map_err(ForemanError::request_failed)?;
+        let response_body = send_with_retry(&url, build, |response| response.text())?;
 
         let releases: Vec<GitlabRelease> = serde_json::from_str(&response_body).map_err(|err| {
             ForemanError::unexpected_response_body(err.to_string(), response_body, url)
@@ -62,27 +60,26 @@ impl ToolProviderImpl for GitlabProvider {
 
     fn download_asset(&self, url: &str) -> ForemanResult<Vec<u8>> {
         let client = Client::new();
-
-        let mut builder = client
-            .get(url)
-            .header(USER_AGENT, "Roblox/foreman")
-            // Setting `Accept` is required to make the GitLab API return the actual
-            // release asset instead of JSON metadata about the release.
-            .header(ACCEPT, "application/octet-stream");
-
         let auth_store = AuthStore::load(&self.paths.auth_store())?;
-        if let Some(token) = &auth_store.gitlab() {
-            builder = builder.header("PRIVATE-TOKEN", token);
-        }
+
+        let build = || {
+            let mut builder = client
+                .get(url)
+                .header(USER_AGENT, "Roblox/foreman")
+                // Setting `Accept` is required to make the GitLab API return the actual
+                // release asset instead of JSON metadata about the release.
+                .header(ACCEPT, "application/octet-stream");
+            if let Some(token) = &auth_store.gitlab() {
+                builder = builder.header("PRIVATE-TOKEN", token);
+            }
+            builder
+        };
 
         log::debug!("Downloading release asset {}", url);
-        let mut response = builder.send().map_err(ForemanError::request_failed)?;
-
-        let mut output = Vec::new();
-        response
-            .copy_to(&mut output)
-            .map_err(ForemanError::request_failed)?;
-        Ok(output)
+        send_with_retry(url, build, |mut response| {
+            let mut output = Vec::new();
+            response.copy_to(&mut output).map(|_| output)
+        })
     }
 }
 

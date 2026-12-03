@@ -1,6 +1,7 @@
 mod artifactory;
 mod github;
 mod gitlab;
+mod retry;
 
 use crate::{error::ForemanResult, paths::ForemanPaths};
 use artifactory::ArtifactoryProvider;
