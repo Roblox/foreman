@@ -1,6 +1,7 @@
 # Foreman Changelog
 
 ## Unreleased
+- Fix GitLab release lookup only seeing the first 20 releases; all pages are now followed, as for GitHub, so older versions of tools with many releases can be installed.
 - Retry tool downloads and release-list requests up to 3 times, with exponential backoff, on connect errors, timeouts, interrupted responses, 5xx and 429 (`Retry-After` is honored). Other 4xx responses are not retried.
 
 ## 1.4.0 (2023-10-24)

@@ -17,7 +17,7 @@ use url::Url;
 
 /// Parses the GitHub `Link` header to extract the "next" page URL.
 /// Example header: `<https://api.github.com/...?page=2>; rel="next", <...>; rel="last"`
-fn parse_next_link(link_header: &str) -> Option<String> {
+pub(super) fn parse_next_link(link_header: &str) -> Option<String> {
     for part in link_header.split(',') {
         let mut url = None;
         let mut is_next = false;
